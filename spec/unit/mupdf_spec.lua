@@ -11,6 +11,7 @@ local saturation_test_pdf = "spec/base/unit/data/saturation.pdf"
 local aes_encrypted_zip = "spec/base/unit/data/encrypted-aes.zip"
 local none_encrypted_zip = "spec/base/unit/data/encrypted-none.zip"
 local plain_encrypted_zip = "spec/base/unit/data/encrypted-plain.zip"
+local cjk_pdf = "spec/base/unit/data/cjk.pdf"
 
 describe("mupdf module", function()
     local M
@@ -265,9 +266,11 @@ describe("mupdf module", function()
     end)
 
     describe("page text words", function()
-        local function open_html_page(html)
-            local doc = M.openDocumentFromText(html, "html", "spec/base/unit/data")
-            doc:layoutDocument(400, 600, 16)
+        -- The fixture draws the text "ABCD" with a ToUnicode map that decodes
+        -- it as かな漢字, so the CJK word splitting is tested without
+        -- requiring a CJK font to be installed.
+        local function open_cjk_page()
+            local doc = M.openDocument(cjk_pdf)
             return doc, doc:openPage(1)
         end
 
@@ -282,14 +285,14 @@ describe("mupdf module", function()
         end
 
         it("should end a word before a kanji instead of after it", function()
-            local doc, page = open_html_page("<html><body><p>かな漢字</p></body></html>")
+            local doc, page = open_cjk_page()
             assert.is.same({ "かな", "漢", "字" }, words_of(page, false))
             page:close()
             doc:close()
         end)
 
         it("should split kana into single characters on request", function()
-            local doc, page = open_html_page("<html><body><p>かな漢字</p></body></html>")
+            local doc, page = open_cjk_page()
             assert.is.same({ "か", "な", "漢", "字" }, words_of(page, true))
             page:close()
             doc:close()
