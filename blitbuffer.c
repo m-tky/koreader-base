@@ -2078,14 +2078,60 @@ void BB_alpha_blit_from(BlitBuffer * restrict dst, const BlitBuffer * restrict s
             break;
         case TYPE_BBRGB24:
             switch (sbb_type) {
+                case TYPE_BB8:
+                case TYPE_BBRGB16:
                 case TYPE_BBRGB24:
+                    // No alpha channel: a plain copy
+                    BB_blit_to_BB24(src, dst, dest_x, dest_y, offs_x, offs_y, w, h);
+                    break;
+                case TYPE_BB8A:
+                    // NOTE: Done per channel like the Lua Blitter (the BBRGB32 dbb case grays the destination)
                     for (unsigned int d_y = dest_y, o_y = offs_y; d_y < dest_y + h; d_y++, o_y++) {
                         for (unsigned int d_x = dest_x, o_x = offs_x; d_x < dest_x + w; d_x++, o_x++) {
-                            ColorRGB24 * restrict dstptr;
-                            BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
-                            const ColorRGB24 * restrict srcptr;
-                            BB_GET_PIXEL(src, sbb_rotation, ColorRGB24, o_x, o_y, &srcptr);
-                            *dstptr = *srcptr;
+                            const Color8A * restrict srcptr;
+                            BB_GET_PIXEL(src, sbb_rotation, Color8A, o_x, o_y, &srcptr);
+                            const uint8_t alpha = srcptr->alpha;
+                            if (alpha == 0) {
+                                // NOP
+                            } else if (alpha == 0xFF) {
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = srcptr->a;
+                                dstptr->g = srcptr->a;
+                                dstptr->b = srcptr->a;
+                            } else {
+                                const uint8_t ainv = alpha ^ 0xFF;
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = (uint8_t) DIV_255(dstptr->r * ainv + srcptr->a * alpha);
+                                dstptr->g = (uint8_t) DIV_255(dstptr->g * ainv + srcptr->a * alpha);
+                                dstptr->b = (uint8_t) DIV_255(dstptr->b * ainv + srcptr->a * alpha);
+                            }
+                        }
+                    }
+                    break;
+                case TYPE_BBRGB32:
+                    for (unsigned int d_y = dest_y, o_y = offs_y; d_y < dest_y + h; d_y++, o_y++) {
+                        for (unsigned int d_x = dest_x, o_x = offs_x; d_x < dest_x + w; d_x++, o_x++) {
+                            const ColorRGB32 * restrict srcptr;
+                            BB_GET_PIXEL(src, sbb_rotation, ColorRGB32, o_x, o_y, &srcptr);
+                            const uint8_t alpha = srcptr->alpha;
+                            if (alpha == 0) {
+                                // NOP
+                            } else if (alpha == 0xFF) {
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = srcptr->r;
+                                dstptr->g = srcptr->g;
+                                dstptr->b = srcptr->b;
+                            } else {
+                                const uint8_t ainv = alpha ^ 0xFF;
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = (uint8_t) DIV_255(dstptr->r * ainv + srcptr->r * alpha);
+                                dstptr->g = (uint8_t) DIV_255(dstptr->g * ainv + srcptr->g * alpha);
+                                dstptr->b = (uint8_t) DIV_255(dstptr->b * ainv + srcptr->b * alpha);
+                            }
                         }
                     }
                     break;
@@ -2523,14 +2569,60 @@ void BB_pmulalpha_blit_from(BlitBuffer * restrict dst, const BlitBuffer * restri
             break;
         case TYPE_BBRGB24:
             switch (sbb_type) {
+                case TYPE_BB8:
+                case TYPE_BBRGB16:
                 case TYPE_BBRGB24:
+                    // No alpha channel: a plain copy
+                    BB_blit_to_BB24(src, dst, dest_x, dest_y, offs_x, offs_y, w, h);
+                    break;
+                case TYPE_BB8A:
+                    // NOTE: Done per channel like the Lua Blitter (the BBRGB32 dbb case grays the destination)
                     for (unsigned int d_y = dest_y, o_y = offs_y; d_y < dest_y + h; d_y++, o_y++) {
                         for (unsigned int d_x = dest_x, o_x = offs_x; d_x < dest_x + w; d_x++, o_x++) {
-                            ColorRGB24 * restrict dstptr;
-                            BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
-                            const ColorRGB24 * restrict srcptr;
-                            BB_GET_PIXEL(src, sbb_rotation, ColorRGB24, o_x, o_y, &srcptr);
-                            *dstptr = *srcptr;
+                            const Color8A * restrict srcptr;
+                            BB_GET_PIXEL(src, sbb_rotation, Color8A, o_x, o_y, &srcptr);
+                            const uint8_t alpha = srcptr->alpha;
+                            if (alpha == 0) {
+                                // NOP
+                            } else if (alpha == 0xFF) {
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = srcptr->a;
+                                dstptr->g = srcptr->a;
+                                dstptr->b = srcptr->a;
+                            } else {
+                                const uint8_t ainv = alpha ^ 0xFF;
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = (uint8_t) DIV_255(dstptr->r * ainv + srcptr->a * 0xFF);
+                                dstptr->g = (uint8_t) DIV_255(dstptr->g * ainv + srcptr->a * 0xFF);
+                                dstptr->b = (uint8_t) DIV_255(dstptr->b * ainv + srcptr->a * 0xFF);
+                            }
+                        }
+                    }
+                    break;
+                case TYPE_BBRGB32:
+                    for (unsigned int d_y = dest_y, o_y = offs_y; d_y < dest_y + h; d_y++, o_y++) {
+                        for (unsigned int d_x = dest_x, o_x = offs_x; d_x < dest_x + w; d_x++, o_x++) {
+                            const ColorRGB32 * restrict srcptr;
+                            BB_GET_PIXEL(src, sbb_rotation, ColorRGB32, o_x, o_y, &srcptr);
+                            const uint8_t alpha = srcptr->alpha;
+                            if (alpha == 0) {
+                                // NOP
+                            } else if (alpha == 0xFF) {
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = srcptr->r;
+                                dstptr->g = srcptr->g;
+                                dstptr->b = srcptr->b;
+                            } else {
+                                const uint8_t ainv = alpha ^ 0xFF;
+                                ColorRGB24 * restrict dstptr;
+                                BB_GET_PIXEL(dst, dbb_rotation, ColorRGB24, d_x, d_y, &dstptr);
+                                dstptr->r = (uint8_t) DIV_255(dstptr->r * ainv + srcptr->r * 0xFF);
+                                dstptr->g = (uint8_t) DIV_255(dstptr->g * ainv + srcptr->g * 0xFF);
+                                dstptr->b = (uint8_t) DIV_255(dstptr->b * ainv + srcptr->b * 0xFF);
+                            }
                         }
                     }
                     break;
