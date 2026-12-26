@@ -4,6 +4,24 @@ local Blitbuffer = require("ffi/blitbuffer")
 local ffi = require("ffi")
 
 describe("Blitbuffer unit tests", function()
+    local W, H = 37, 29
+
+    -- A buffer of the type with every byte set from a fixed pattern
+    local function patterned(bbtype, rotation, inverse)
+        local bb = Blitbuffer.new(W, H, bbtype)
+        local p = ffi.cast("uint8_t *", bb.data)
+        for i = 0, tonumber(bb.stride) * bb.h - 1 do
+            p[i] = (i * 37 + 11) % 256
+        end
+        bb:setRotation(rotation)
+        bb:setInverse(inverse)
+        return bb
+    end
+
+    local function bytes(bb)
+        return ffi.string(bb.data, tonumber(bb.stride) * bb.h)
+    end
+
     describe("Saturation transform", function()
         it("should preserve neutral saturation exactly", function()
             local bb = Blitbuffer.new(1, 1, Blitbuffer.TYPE_BBRGB24)
@@ -705,6 +723,46 @@ describe("Blitbuffer unit tests", function()
             Blitbuffer:setUseCBB(orig_cbb)
         end)
     end)
+    describe("invertblitFrom with mismatched types", function()
+        local function rgb(bb, x, y)
+            local c = bb:getPixel(x, y):getColorRGB32()
+            return {c.r, c.g, c.b}
+        end
+
+        -- Neither buffer is flagged as inverted, like with HW nightmode: that's what selects the C blitter.
+        it("should invert only the requested area in all rotation modes", function()
+            local src = Blitbuffer.new(4, 4, Blitbuffer.TYPE_BBRGB24)
+            src:setPixel(1, 2, Blitbuffer.ColorRGB24(0x10, 0x20, 0x30))
+            for rotation = 0, 3 do
+                local dst = Blitbuffer.new(5, 5, Blitbuffer.TYPE_BBRGB32)
+                dst:setRotation(rotation)
+                dst:invertblitFrom(src, 2, 1, 1, 2, 2, 2)
+                assert.are.same({0xEF, 0xDF, 0xCF}, rgb(dst, 2, 1))
+                assert.are.same({0xFF, 0xFF, 0xFF}, rgb(dst, 3, 2))
+                assert.are.same({0x00, 0x00, 0x00}, rgb(dst, 1, 1))
+                assert.are.same({0x00, 0x00, 0x00}, rgb(dst, 4, 2))
+            end
+        end)
+
+        it("should support BB4 sources", function()
+            local src = Blitbuffer.new(2, 1, Blitbuffer.TYPE_BB4)
+            src:setPixel(0, 0, Blitbuffer.COLOR_WHITE)
+            local dst = Blitbuffer.new(2, 1, Blitbuffer.TYPE_BBRGB32)
+            dst:invertblitFrom(src)
+            assert.are.same({0x00, 0x00, 0x00}, rgb(dst, 0, 0))
+            assert.are.same({0xFF, 0xFF, 0xFF}, rgb(dst, 1, 0))
+        end)
+
+        it("should keep the alpha of a 1px wide BB8A viewport", function()
+            local src = Blitbuffer.new(1, 1, Blitbuffer.TYPE_BB8)
+            local dst = Blitbuffer.new(3, 1, Blitbuffer.TYPE_BB8A)
+            dst:setPixel(1, 0, Blitbuffer.Color8A(0x00, 0x80))
+            dst:viewport(1, 0, 1, 1):invertblitFrom(src)
+            local c = dst:getPixel(1, 0)
+            assert.are.same({0xFF, 0x80}, {c.a, c.alpha})
+        end)
+    end)
+
     describe("rounded shapes", function()
         -- The pixel-at-a-time paintCircle and paintRoundedCorner these replaced, as the reference
         local function refPaintCircle(bb, center_x, center_y, r, c, w)
@@ -798,7 +856,6 @@ describe("Blitbuffer unit tests", function()
             end
         end
 
-        local W, H = 37, 29
         local types = {
             Blitbuffer.TYPE_BB4, Blitbuffer.TYPE_BB8, Blitbuffer.TYPE_BB8A,
             Blitbuffer.TYPE_BBRGB16, Blitbuffer.TYPE_BBRGB24, Blitbuffer.TYPE_BBRGB32,
@@ -811,22 +868,6 @@ describe("Blitbuffer unit tests", function()
             Blitbuffer.Color8A(0x33, 0x80),
             Blitbuffer.ColorRGB32(0xE0, 0x40, 0x20, 0x7F),
         }
-
-        -- A buffer of the type with every byte set from a fixed pattern
-        local function patterned(bbtype, rotation, inverse)
-            local bb = Blitbuffer.new(W, H, bbtype)
-            local p = ffi.cast("uint8_t *", bb.data)
-            for i = 0, tonumber(bb.stride) * bb.h - 1 do
-                p[i] = (i * 37 + 11) % 256
-            end
-            bb:setRotation(rotation)
-            bb:setInverse(inverse)
-            return bb
-        end
-
-        local function bytes(bb)
-            return ffi.string(bb.data, tonumber(bb.stride) * bb.h)
-        end
 
         -- Each combination of type, rotation, inverse, C blitter and color: draw with the new and
         -- the reference function onto identical buffers and compare every byte
@@ -911,6 +952,71 @@ describe("Blitbuffer unit tests", function()
             jit.on()
             bb:free()
             assert.are.equal(1, calls)
+        end)
+    end)
+
+    describe("C blitter on BBRGB24", function()
+        -- A patterned buffer whose alpha bytes are clear, opaque and semi-transparent in turn
+        -- (pmul: its colors scaled by alpha, as in a premultiplied image)
+        local function source(bbtype, rotation, pmul)
+            local bb = patterned(bbtype, rotation, 0)
+            if bbtype == Blitbuffer.TYPE_BB8A or bbtype == Blitbuffer.TYPE_BBRGB32 then
+                local bpp = bbtype == Blitbuffer.TYPE_BB8A and 2 or 4
+                local alphas = { 0x00, 0xFF, 0x7F, 0x33 }
+                for y = 0, bb.h - 1 do
+                    for x = 0, bb.w - 1 do
+                        local px = ffi.cast("uint8_t *", bb.data) + y * tonumber(bb.stride) + x * bpp
+                        local a = alphas[(x + y) % 4 + 1]
+                        px[bpp - 1] = a
+                        if pmul then
+                            for i = 0, bpp - 2 do
+                                px[i] = math.floor(px[i] * a / 255)
+                            end
+                        end
+                    end
+                end
+            end
+            return bb
+        end
+
+        -- Draws on two identical BBRGB24 buffers, with the C blitter and without, and compares every byte
+        local function sameAsLua(rotation, draw, label)
+            local orig_cbb = Blitbuffer:getUseCBB()
+            local a = patterned(Blitbuffer.TYPE_BBRGB24, rotation, 0)
+            local b = patterned(Blitbuffer.TYPE_BBRGB24, rotation, 0)
+            draw(a)
+            Blitbuffer:setUseCBB(false)
+            draw(b)
+            Blitbuffer:setUseCBB(orig_cbb)
+            assert.is_true(bytes(a) == bytes(b), label)
+            a:free()
+            b:free()
+        end
+
+        it("should alpha blit into BBRGB24 as the Lua blitter does", function()
+            local types = {
+                Blitbuffer.TYPE_BB8,
+                Blitbuffer.TYPE_BB8A,
+                Blitbuffer.TYPE_BBRGB16,
+                Blitbuffer.TYPE_BBRGB24,
+                Blitbuffer.TYPE_BBRGB32,
+            }
+            local rects = { whole = {}, part = { 3, 2, 1, 2, 20, 11 } }
+            for _, method in ipairs({ "alphablitFrom", "pmulalphablitFrom" }) do
+                for _, bbtype in ipairs(types) do
+                    for src_rotation = 0, 3 do
+                        local src = source(bbtype, src_rotation, method == "pmulalphablitFrom")
+                        for rotation = 0, 3 do
+                            for name, rect in pairs(rects) do
+                                sameAsLua(rotation, function(bb) bb[method](bb, src, unpack(rect)) end,
+                                    string.format("%s, source type %d, rotation %d, source rotation %d, %s",
+                                        method, bbtype, rotation, src_rotation, name))
+                            end
+                        end
+                        src:free()
+                    end
+                end
+            end
         end)
     end)
 end)
