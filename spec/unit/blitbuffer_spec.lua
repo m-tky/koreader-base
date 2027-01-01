@@ -405,6 +405,20 @@ describe("Blitbuffer unit tests", function()
             assert.are.equal(0, bb:getPixel(31, 99).a)
         end)
 
+        it("should keep the alpha of the color when painting a rect on BB8A", function()
+            local bb = Blitbuffer.new(20, 10, Blitbuffer.TYPE_BB8A)
+            bb:fill(Blitbuffer.COLOR_WHITE)
+
+            -- Scanline per scanline
+            bb:paintRectRGB32(3, 2, 5, 4, Blitbuffer.ColorRGB32(0, 0, 0, 0x80))
+            assert.True(bb:getPixel(4, 3) == Blitbuffer.Color8A(0, 0x80))
+            assert.True(bb:getPixel(2, 2) == Blitbuffer.Color8A(0xFF, 0xFF))
+
+            -- Full width
+            bb:paintRectRGB32(0, 0, 20, 10, Blitbuffer.ColorRGB32(0, 0, 0, 0))
+            assert.True(bb:getPixel(4, 3) == Blitbuffer.Color8A(0, 0))
+        end)
+
         it("should do color comparison correctly", function()
             assert.True(Blitbuffer.Color4(122) == Blitbuffer.Color4(122))
             assert.True(Blitbuffer.Color4L(122) == Blitbuffer.Color4L(122))
@@ -1013,6 +1027,79 @@ describe("Blitbuffer unit tests", function()
                                         method, bbtype, rotation, src_rotation, name))
                             end
                         end
+                        src:free()
+                    end
+                end
+            end
+        end)
+    end)
+
+    describe("BB4 fast paths", function()
+        local orig_cbb
+
+        setup(function()
+            orig_cbb = Blitbuffer:getUseCBB()
+            -- The C blitter doesn't support BB4
+            Blitbuffer:setUseCBB(false)
+        end)
+
+        teardown(function()
+            Blitbuffer:setUseCBB(orig_cbb)
+        end)
+
+        -- Not the default setter, so this always takes the pixel by pixel path
+        local function slowSetter(bb, x, y, color)
+            bb:setPixel(x, y, color)
+        end
+
+        local function sameAsSlow(rotation, inverse, draw, label)
+            local a = patterned(Blitbuffer.TYPE_BB4, rotation, inverse)
+            local b = patterned(Blitbuffer.TYPE_BB4, rotation, inverse)
+            draw(a)
+            draw(b, slowSetter)
+            assert.is_true(bytes(a) == bytes(b), label)
+            a:free()
+            b:free()
+        end
+
+        it("should fill rects as setting pixels one at a time does", function()
+            local colors = { Blitbuffer.Color8(0xA7), Blitbuffer.ColorRGB32(0x12, 0x9C, 0xE5, 0xFF) }
+            for rotation = 0, 3 do
+                for inverse = 0, 1 do
+                    for _, color in ipairs(colors) do
+                        for x = -1, 4 do
+                            for w = 0, 5 do
+                                sameAsSlow(rotation, inverse, function(bb, setter)
+                                    bb:paintRect(x, 2, w, 3, color, setter)
+                                end, string.format("rotation %d, inverse %d, x %d, w %d", rotation, inverse, x, w))
+                            end
+                        end
+                        sameAsSlow(rotation, inverse, function(bb, setter)
+                            bb:paintRect(0, 0, W + H, W + H, color, setter)
+                        end, string.format("rotation %d, inverse %d, whole buffer", rotation, inverse))
+                    end
+                end
+            end
+        end)
+
+        it("should blit from BB8 as setting pixels one at a time does", function()
+            for rotation = 0, 3 do
+                for inverse = 0, 1 do
+                    for src_inverse = 0, 1 do
+                        local src = patterned(Blitbuffer.TYPE_BB8, 0, src_inverse)
+                        for dest_x = 0, 1 do
+                            for offs_x = 0, 1 do
+                                for w = 1, 6 do
+                                    sameAsSlow(rotation, inverse, function(bb, setter)
+                                        bb:blitFrom(src, dest_x, 2, offs_x, 1, w, 3, setter)
+                                    end, string.format("rotation %d, inverse %d from %d, dest_x %d, offs_x %d, w %d",
+                                        rotation, inverse, src_inverse, dest_x, offs_x, w))
+                                end
+                            end
+                        end
+                        sameAsSlow(rotation, inverse, function(bb, setter)
+                            bb:blitFrom(src, 0, 0, 0, 0, W, H, setter)
+                        end, string.format("rotation %d, inverse %d from %d, whole buffer", rotation, inverse, src_inverse))
                         src:free()
                     end
                 end

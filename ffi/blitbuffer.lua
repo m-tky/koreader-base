@@ -1264,6 +1264,80 @@ BB_mt.__index.blitToRGB16 = BB_mt.__index.blitDefault
 BB_mt.__index.blitToRGB24 = BB_mt.__index.blitDefault
 BB_mt.__index.blitToRGB32 = BB_mt.__index.blitDefault
 
+-- BB8 to BB4: pack two pixels per byte
+function BB8_mt.__index:blitTo4(dest, dest_x, dest_y, offs_x, offs_y, width, height, setter, set_param)
+    if setter ~= dest.setPixel or self:getRotation() ~= 0 then
+        return self:blitDefault(dest, dest_x, dest_y, offs_x, offs_y, width, height, setter, set_param)
+    end
+    if width <= 0 or height <= 0 then return end
+    local inv = self:getInverse() ~= dest:getInverse() and 0xFF or 0
+    local rotation = dest:getRotation()
+    local sstride, dstride = tonumber(self.stride), tonumber(dest.stride)
+    local x, y, w, h = dest:getPhysicalRect(dest_x, dest_y, width, height)
+
+    -- Source pixel of the physical top left corner, and offsets to the ones on its right and below
+    local sp = ffi.cast(uint8pt_rodata, self.data) + sstride*offs_y + offs_x
+    local right, down
+    if rotation == 0 then
+        right, down = 1, sstride
+    elseif rotation == 1 then
+        sp = sp + sstride*(height - 1)
+        right, down = -sstride, 1
+    elseif rotation == 2 then
+        sp = sp + sstride*(height - 1) + width - 1
+        right, down = -1, -sstride
+    else
+        sp = sp + width - 1
+        right, down = sstride, -1
+    end
+
+    local dp = ffi.cast(uint8pt, dest.data) + dstride*y + rshift(x, 1)
+    -- Lone low nibbles on the left
+    if band(x, 1) == 1 then
+        local s, d = sp, dp
+        for _ = 1, h do
+            d[0] = bor(band(d[0], 0xF0), rshift(bxor(s[0], inv), 4))
+            s = s + down
+            d = d + dstride
+        end
+        sp = sp + right
+        dp = dp + 1
+        w = w - 1
+    end
+    local n = rshift(w, 1)
+    -- Lone high nibbles on the right
+    if band(w, 1) == 1 then
+        local s, d = sp + right*(w - 1), dp + n
+        for _ = 1, h do
+            d[0] = bor(band(d[0], 0x0F), band(bxor(s[0], inv), 0xF0))
+            s = s + down
+            d = d + dstride
+        end
+    end
+    -- Whole bytes, always walking along the scanlines of the source, as it's kinder to the cache
+    if band(rotation, 1) == 0 then
+        local right2 = 2*right
+        for _ = 1, h do
+            local s = sp
+            for i = 0, n - 1 do
+                dp[i] = bxor(bor(band(s[0], 0xF0), rshift(s[right], 4)), inv)
+                s = s + right2
+            end
+            sp = sp + down
+            dp = dp + dstride
+        end
+    else
+        for i = 0, n - 1 do
+            local s, d = sp + 2*right*i, dp + i
+            for _ = 1, h do
+                d[0] = bxor(bor(band(s[0], 0xF0), rshift(s[right], 4)), inv)
+                s = s + down
+                d = d + dstride
+            end
+        end
+    end
+end
+
 -- Same to same fast blitting
 function BB8_mt.__index:blitTo8(dest, dest_x, dest_y, offs_x, offs_y, width, height, setter, set_param)
     -- We can only do fast copy for simple blitting with no processing (setPixel, no rota, no invert)
@@ -2038,17 +2112,36 @@ function BB_mt.__index:paintRect(x, y, w, h, value, setter)
     end
 end
 
--- BB4 version, identical if not for the lack of fast filling, because nibbles aren't addressable...
--- Also, no cbb branch, as cbb doesn't handle 4bpp targets at all.
+-- BB4 version: whole bytes are filled at once, lone nibbles at the edges are masked in.
+-- No cbb branch, as cbb doesn't handle 4bpp targets at all.
 function BB4_mt.__index:paintRect(x, y, w, h, value, setter)
     setter = setter or self.setPixel
     value = value or Color8(0)
     x, y, w, h = self:getBoundedRect(x, y, w, h)
     if w <= 0 or h <= 0 then return end
-    for tmp_y = y, y+h-1 do
-        for tmp_x = x, x+w-1 do
-            setter(self, tmp_x, tmp_y, value)
+    if setter ~= self.setPixel then
+        for tmp_y = y, y+h-1 do
+            for tmp_x = x, x+w-1 do
+                setter(self, tmp_x, tmp_y, value)
+            end
         end
+        return
+    end
+    x, y, w, h = self:getPhysicalRect(x, y, w, h)
+    if self:getInverse() == 1 then value = value:invert() end
+    local lo = value:getColor4L().a
+    local hi = value:getColor4U().a
+    local both = bor(hi, lo)
+    local first = rshift(x + 1, 1)     -- first byte fully covered
+    local last = rshift(x + w, 1)      -- one past the last byte fully covered
+    local head = band(x, 1) == 1       -- lone low nibble on the left
+    local tail = band(x + w, 1) == 1   -- lone high nibble on the right
+    local p = ffi.cast(uint8pt, self.data) + self.stride*y
+    for _ = 1, h do
+        if head then p[first-1] = bor(band(p[first-1], 0xF0), lo) end
+        if last > first then ffi.fill(p + first, last - first, both) end
+        if tail then p[last] = bor(band(p[last], 0x0F), hi) end
+        p = p + self.stride
     end
 end
 
